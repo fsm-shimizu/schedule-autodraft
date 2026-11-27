@@ -34,10 +34,30 @@ MARK = "sadhold"
 PREFIX = "仮押さえ｜"
 
 
-def gw(*args):
-    out = subprocess.run([GW, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+NEED_OK = 3  # gwscli が利用者の確認を求めたが、答えられる端末が無かった
+
+
+def gw(*args, ask=False):
+    """ask=True は予定の作成・変更・削除。gwscli は書き込みの前に利用者の確認を求めることがある
+    （確認の文は標準エラー、答えは標準入力）。端末で動かしたときは、確認の文を利用者に見せ、
+    答えを利用者に入れてもらう。このスクリプトが代わりに答えることはしない。"""
+    if not ask:
+        out = subprocess.run([GW, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if out.returncode != 0:
+            sys.exit(f"gwscli {' '.join(args[:2])} が失敗しました: {out.stderr.strip()[:300]}")
+        return json.loads(out.stdout or "{}")
+    tty = sys.stdin.isatty()
+    out = subprocess.run([GW, *args], stdout=subprocess.PIPE, text=True,
+                         stdin=None if tty else subprocess.DEVNULL,
+                         stderr=None if tty else subprocess.PIPE)
     if out.returncode != 0:
-        sys.exit(f"gwscli {' '.join(args[:2])} が失敗しました: {out.stderr.strip()[:300]}")
+        err = out.stderr or ""
+        if not tty and "confirmation required" in err:
+            print(f"gwscli {args[1]} が利用者の確認を求めました。端末で実行して答えてください"
+                  "（毎回出さないようにするには、端末で 1 回「Always allow this tool」を選ぶ）", file=sys.stderr)
+            sys.exit(NEED_OK)
+        sys.exit(f"gwscli {' '.join(args[:2])} が失敗しました: "
+                 + (err.strip()[-300:] if err else "確認で許可されなかったか、上のエラーのとおりです"))
     return json.loads(out.stdout or "{}")
 
 
@@ -68,7 +88,7 @@ def create(a):
         r = gw("calendar", "create_event",
                f"--summary={PREFIX}{a.who}｜{a.subject[:30]}",
                f"--startTime={s['start'][:19]}", f"--endTime={s['end'][:19]}",
-               f"--description={desc}", "--colorId=8", "--notificationLevel=NONE")
+               f"--description={desc}", "--colorId=8", "--notificationLevel=NONE", ask=True)
         made.append(short(r.get("event", r)))
     print(json.dumps({"created": made}, ensure_ascii=False, indent=1))
 
@@ -79,7 +99,7 @@ def short(e):
 
 
 def delete(eid):
-    gw("calendar", "delete_event", f"--eventId={eid}", "--notificationLevel=NONE")
+    gw("calendar", "delete_event", f"--eventId={eid}", "--notificationLevel=NONE", ask=True)
 
 
 def main():
@@ -114,7 +134,7 @@ def main():
                 gw("calendar", "update_event", f"--eventId={e['id']}",
                    f"--summary={e['summary'].replace(PREFIX, '', 1)}",
                    f"--description={(e.get('description') or '').replace(MARK, 'sadconfirmed')}",
-                   "--notificationLevel=NONE")
+                   "--notificationLevel=NONE", ask=True)
             else:
                 delete(e["id"])
         print(json.dumps({"kept": a.keep, "deleted": [e["id"] for e in evs if e["id"] != a.keep]}, indent=1))
